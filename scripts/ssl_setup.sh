@@ -35,11 +35,11 @@ elif [ "$MODE" == "letsencrypt" ]; then
 
     # 3. Check port 80 again. Do not kill anything automatically: report it and stop.
     sleep 2
-    PORT_80_PIDS=$(sudo lsof -t -i :80 2>/dev/null || true)
+    PORT_80_PIDS=$(sudo lsof -t -iTCP:80 -sTCP:LISTEN 2>/dev/null || true)
     if [ -n "$PORT_80_PIDS" ]; then
         echo -e "${RED}Port 80 is still in use. Certbot needs it free.${NC}"
         echo -e "${YELLOW}Processes holding port 80:${NC}"
-        sudo lsof -i :80 -P -n 2>/dev/null || true
+        sudo lsof -iTCP:80 -sTCP:LISTEN -P -n 2>/dev/null || true
         echo -e "${YELLOW}Stop the process above yourself, then run setup again. Nothing was killed.${NC}"
         exit 1
     fi

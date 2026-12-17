@@ -1,0 +1,66 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: postgres-db
+    restart: always
+    environment:
+      TZ: ${TIMEZONE:-UTC}
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      PGDATA: /var/lib/postgresql
+    volumes:
+      - /opt/deploy/data/postgres:/var/lib/postgresql
+    networks:
+      - deploy-network
+    deploy:
+      resources:
+        limits:
+          memory: ${DB_MEMORY_LIMIT:-512M}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  mariadb:
+    image: mariadb:lts
+    container_name: mariadb-db
+    restart: always
+    environment:
+      TZ: ${TIMEZONE:-UTC}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:-password}
+    volumes:
+      - /opt/deploy/data/mariadb:/var/lib/mysql
+    networks:
+      - deploy-network
+    deploy:
+      resources:
+        limits:
+          memory: ${DB_MEMORY_LIMIT:-512M}
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  adminer:
+    image: adminer:standalone
+    container_name: adminer
+    restart: always
+    environment:
+      TZ: ${TIMEZONE:-UTC}
+    networks:
+      - deploy-network
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  deploy-network:
+    external: true

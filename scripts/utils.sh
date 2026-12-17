@@ -8,15 +8,6 @@ GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
 
-sanitize_domain() {
-    local domain="$1"
-    # Remove protocol (http:// or https://)
-    domain=$(echo "$domain" | sed -E 's|^https?://||i')
-    # Remove trailing slash
-    domain="${domain%/}"
-    echo "$domain"
-}
-
 migrate_postgres() {
     local deploy_root="$1"
     local postgres_data_dir="$deploy_root/data/postgres"

@@ -1,0 +1,28 @@
+services:
+  sftp:
+    image: emberstack/sftp:latest
+    container_name: sftp-server
+    restart: always
+    environment:
+      - TZ=${TIMEZONE:-UTC}
+    ports:
+      - "2222:22"
+    volumes:
+      - /opt/deploy/data/web_root:/home/webuser/web_root
+      - /opt/deploy/data/ftp_storage:/home/filesuser/my_ftp_files
+      - /opt/deploy/storage/sftp.json:/app/config/sftp.json:ro
+    networks:
+      - deploy-network
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  deploy-network:
+    external: true

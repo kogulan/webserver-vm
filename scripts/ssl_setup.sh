@@ -29,8 +29,8 @@ if [ "$MODE" == "selfsigned" ]; then
 elif [ "$MODE" == "letsencrypt" ]; then
     echo "Ensuring port 80 is free for Certbot..."
 
-    # 1. Stop the docker proxy
-    cd /opt/deploy/proxy && docker compose stop || true
+    # 1. Stop the docker proxy (needs versions.env so Compose can resolve image tags)
+    cd /opt/deploy/proxy && sudo docker compose --env-file /opt/deploy/versions.env stop || true
 
     # 2. Stop host-based web servers that might be running
     sudo systemctl stop nginx 2>/dev/null || true

@@ -18,23 +18,63 @@ NC='\033[0m'
 DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/deploy}"
 CONFIG_FILE="${CONFIG_FILE:-$DEPLOY_ROOT/.env}"
 
-upsert_env() {
+# Shared helpers (sanitize_domain, migrate_postgres, etc.)
+source "$SCRIPT_DIR/scripts/utils.sh"
+
+set_file_value() {
+    # Writes KEY=VALUE without sed, so &, /, \ and other characters are literal.
     local key="$1" value="$2" file="$3"
-    sudo touch "$file"
-    if sudo grep -q "^${key}=" "$file"; then
-        local escaped_value
-        escaped_value=$(printf '%s' "$value" | sed 's/[&/\\]/\\&/g')
-        sudo sed -i "s/^${key}=.*/${key}=${escaped_value}/" "$file"
-    else
-        sudo tee -a "$file" > /dev/null <<< "$key=$value"
+    if [[ "$value" == *$'\n'* ]]; then
+        echo -e "${RED}Refusing to write $key: value contains a newline.${NC}" >&2
+        return 1
     fi
+    sudo touch "$file"
+    local tmp
+    tmp=$(mktemp)
+    sudo cat "$file" | env VAL="$value" awk -v k="$key" '
+        BEGIN { done = 0; v = ENVIRON["VAL"] }
+        index($0, k "=") == 1 && !done { print k "=" v; done = 1; next }
+        { print }
+        END { if (!done) print k "=" v }
+    ' > "$tmp"
+    sudo tee "$file" < "$tmp" > /dev/null
+    rm -f "$tmp"
 }
 
+upsert_env() { set_file_value "$@"; }
+
 replace_token() {
+    # Literal string replacement. The quoted "$value" stops bash from
+    # treating & in the replacement as a special character.
     local token="$1" value="$2" file="$3"
-    local escaped_value
-    escaped_value=$(printf '%s' "$value" | sed 's/[&/\\]/\\&/g')
-    sudo sed -i "s/${token}/${escaped_value}/g" "$file"
+    local content
+    content=$(sudo cat "$file")
+    content=${content//"$token"/"$value"}
+    printf '%s\n' "$content" | sudo tee "$file" > /dev/null
+}
+
+allow_port() {
+    local port="$1" proto="${2:-tcp}"
+    sudo ufw allow "$port/$proto" > /dev/null
+}
+
+remove_oci_reject_rule() {
+    # OCI's Ubuntu image ships a catch-all REJECT rule in INPUT.
+    # Removed only after ufw is enabled and SSH is confirmed allowed.
+    while sudo iptables -C INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; do
+        sudo iptables -D INPUT -j REJECT --reject-with icmp-host-prohibited
+    done
+}
+
+secure_secret_files() {
+    local f
+    for f in "$CONFIG_FILE" \
+             "$DEPLOY_ROOT/db/.env" \
+             "$DEPLOY_ROOT/automation/.env" \
+             "$DEPLOY_ROOT/webserver/.env" \
+             "$DEPLOY_ROOT/storage/sftp.json"; do
+        [ -f "$f" ] && sudo chmod 600 "$f"
+    done
 }
 
 should_prompt() {
@@ -70,15 +110,6 @@ validate_timezone() {
     else
         return 1
     fi
-}
-
-sanitize_domain() {
-    local domain="$1"
-    # Remove protocol (http:// or https://)
-    domain=$(echo "$domain" | sed -E 's|^https?://||i')
-    # Remove trailing slash
-    domain="${domain%/}"
-    echo "$domain"
 }
 
 mariadb_can_auth_with_password() {
@@ -142,13 +173,6 @@ sync_mariadb_root_password() {
         MARIADB_ROOT_AUTH_MODE="password"
         MARIADB_ROOT_WORKING_PASS="$DB_ROOT_PASS"
     fi
-}
-
-allow_port() {
-    local port="$1"
-    local proto="${2:-tcp}"
-    sudo iptables -I INPUT -p "$proto" --dport "$port" -j ACCEPT || true
-    sudo ufw allow "$port/$proto"
 }
 
 get_secret() { grep "^$1=" "$2" 2>/dev/null | head -n 1 | cut -d'=' -f2- | tr -d '\r' || echo ""; }
@@ -289,19 +313,33 @@ phase2_install_dependencies() {
     echo -e "${YELLOW}[Step 2] Installing system dependencies (Docker, SSL, Cron)...${NC}"
     sudo apt-get update && sudo apt-get install -y ca-certificates curl gnupg lsb-release ufw certbot openssl cron lsof
 
-    # Early Firewall Configuration (Critical for OCI)
-    echo -e "${YELLOW}[Step 2.1] Opening ports 80/443/22/2222 in local firewall...${NC}"
-    # Insert rules at top of iptables to bypass OCI default REJECT rules and configure UFW
+    # Firewall: ufw only. Ports are opened before ufw is enabled so SSH is never cut off.
+    echo -e "${YELLOW}[Step 2.1] Configuring firewall (ufw)...${NC}"
     CORE_PORTS=(22 80 443 2222)
     for port in "${CORE_PORTS[@]}"; do
         allow_port "$port"
     done
-    echo "y" | sudo ufw enable
+    sudo ufw --force enable
+
+    if ! sudo ufw status | grep "^22/tcp.*ALLOW" > /dev/null; then
+        echo -e "${RED}SSH (22/tcp) is not allowed in ufw. Stopping before changing firewall rules.${NC}"
+        exit 1
+    fi
+    remove_oci_reject_rule
 
     if ! command -v docker &> /dev/null; then
         sudo install -m 0755 -d /etc/apt/keyrings
         curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
         sudo chmod a+r /etc/apt/keyrings/docker.gpg
+
+        # Verify the signing key against Docker's published fingerprint before using it
+        DOCKER_FPR=$(sudo gpg --show-keys --with-colons /etc/apt/keyrings/docker.gpg | awk -F: '/^fpr:/ {print $10; exit}')
+        if [ "$DOCKER_FPR" != "9DC858229FC7DD38854AE2D88D81803C0EBFCD88" ]; then
+            echo -e "${RED}Docker signing key fingerprint mismatch (got: $DOCKER_FPR). Stopping.${NC}"
+            sudo rm -f /etc/apt/keyrings/docker.gpg
+            exit 1
+        fi
+
         sudo tee /etc/apt/sources.list.d/docker.list > /dev/null <<< "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable"
         sudo apt-get update
         sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
@@ -364,7 +402,7 @@ EOF
     sudo chown -R filesuser:filesuser "$DEPLOY_ROOT/data/ftp_storage"
     sudo chown -R 1000:1000 "$DEPLOY_ROOT/data/n8n"
     sudo chown -R root:root "$DEPLOY_ROOT/data/activepieces"
-    sudo chmod -R 700 "$DEPLOY_ROOT/data/activepieces"
+    sudo chmod 700 "$DEPLOY_ROOT/data/activepieces"
 
     # Ensure database directories have correct permissions and ownership
     # This prevents 'Permission denied' if Docker created them as root during a failed run
@@ -372,7 +410,8 @@ EOF
     # Postgres Alpine uses 70:70, MariaDB uses 999:999
     sudo chown -R 70:70 "$DEPLOY_ROOT/data/postgres"
     sudo chown -R 999:999 "$DEPLOY_ROOT/data/mariadb"
-    sudo chmod -R 700 "$DEPLOY_ROOT/data/postgres" "$DEPLOY_ROOT/data/mariadb"
+    sudo chmod 700 "$DEPLOY_ROOT/data/postgres"
+    sudo chmod 700 "$DEPLOY_ROOT/data/mariadb"
 
     # Fix for Postgres 18+ data directory structure
     source "$DEPLOY_ROOT/scripts/utils.sh"
@@ -480,6 +519,7 @@ phase6_start_services_db_init() {
     # Phase 6: Service Start & DB Setup
     # -----------------------------------------------------------------------------
     echo -e "${YELLOW}[Step 6] Initializing containerized services...${NC}"
+    secure_secret_files
     sudo docker network inspect deploy-network >/dev/null 2>&1 || sudo docker network create deploy-network
     cd "$DEPLOY_ROOT/db" && sudo docker compose up -d
 
@@ -545,7 +585,7 @@ phase7_final_firewall_credentials() {
             allow_port "$port"
         done
     fi
-    echo "y" | sudo ufw enable
+    sudo ufw --force enable
 
     (sudo crontab -l 2>/dev/null; echo "0 2 * * 0 $DEPLOY_ROOT/scripts/backup.sh >> $DEPLOY_ROOT/backups/backup.log 2>&1") | sudo crontab - || true
 

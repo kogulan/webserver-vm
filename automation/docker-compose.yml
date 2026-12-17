@@ -43,7 +43,7 @@ services:
       - AP_POSTGRES_USERNAME=${AP_DB_USER:-ap_user}
       - AP_POSTGRES_PASSWORD=${AP_DB_PASS:-ap_pass}
       - AP_REDIS_URL=redis://redis:6379
-      - AP_ENVIRONMENT=production
+      - AP_ENVIRONMENT=prod
       - AP_FRONTEND_URL=${AP_URL:-http://localhost:8081}
       - AP_ENCRYPTION_KEY=${AP_ENCRYPTION_KEY}
       - AP_JWT_SECRET=${AP_JWT_SECRET}

@@ -58,14 +58,6 @@ allow_port() {
     sudo ufw allow "$port/$proto" > /dev/null
 }
 
-remove_oci_reject_rule() {
-    # OCI's Ubuntu image ships a catch-all REJECT rule in INPUT.
-    # Removed only after ufw is enabled and SSH is confirmed allowed.
-    while sudo iptables -C INPUT -j REJECT --reject-with icmp-host-prohibited 2>/dev/null; do
-        sudo iptables -D INPUT -j REJECT --reject-with icmp-host-prohibited
-    done
-}
-
 secure_secret_files() {
     local f
     for f in "$CONFIG_FILE" \
@@ -325,7 +317,6 @@ phase2_install_dependencies() {
         echo -e "${RED}SSH (22/tcp) is not allowed in ufw. Stopping before changing firewall rules.${NC}"
         exit 1
     fi
-    remove_oci_reject_rule
 
     if ! command -v docker &> /dev/null; then
         sudo install -m 0755 -d /etc/apt/keyrings

@@ -1,6 +1,9 @@
 services:
   php-fpm:
-    build: .
+    build:
+      context: .
+      args:
+        PHP_IMAGE: ${PHP_IMAGE:?must be set in versions.env}
     container_name: php-webserver
     restart: always
     environment:

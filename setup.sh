@@ -53,6 +53,14 @@ replace_token() {
     printf '%s\n' "$content" | sudo tee "$file" > /dev/null
 }
 
+compose() {
+    # Run from inside a service folder. Passes versions.env for image tags, plus the
+    # folder's .env for passwords. --env-file replaces Compose's automatic .env, so both are needed.
+    local args=(--env-file "$DEPLOY_ROOT/versions.env")
+    [ -f "$PWD/.env" ] && args+=(--env-file "$PWD/.env")
+    sudo docker compose "${args[@]}" "$@"
+}
+
 allow_port() {
     local port="$1" proto="${2:-tcp}"
     sudo ufw allow "$port/$proto" > /dev/null
@@ -221,6 +229,7 @@ phase0_preflight_checks() {
         fi
         sudo cp -a "$SCRIPT_DIR/scripts/." "$DEPLOY_ROOT/scripts/"
         sudo cp -a "$SCRIPT_DIR/templates/." "$DEPLOY_ROOT/templates/"
+        sudo cp -a "$SCRIPT_DIR/versions.env" "$DEPLOY_ROOT/versions.env"
         sudo chmod +x "$DEPLOY_ROOT/setup.sh" "$DEPLOY_ROOT"/scripts/*.sh
     fi
 
@@ -496,7 +505,7 @@ phase5_configure_ssl() {
     # -----------------------------------------------------------------------------
     echo -e "${YELLOW}[Step 5] Configuring SSL...${NC}"
     sudo chmod +x "$DEPLOY_ROOT"/scripts/*.sh
-    cd "$DEPLOY_ROOT/proxy" && sudo docker compose stop || true
+    cd "$DEPLOY_ROOT/proxy" && compose stop || true
     if [ "$SSL_CHOICE" == "1" ]; then
         sudo "$DEPLOY_ROOT/scripts/ssl_setup.sh" letsencrypt "$MAIN_DOMAIN" "$ADMIN_EMAIL" "$ACCESS_CHOICE"
     elif [ "$SSL_CHOICE" == "2" ]; then
@@ -512,7 +521,7 @@ phase6_start_services_db_init() {
     echo -e "${YELLOW}[Step 6] Initializing containerized services...${NC}"
     secure_secret_files
     sudo docker network inspect deploy-network >/dev/null 2>&1 || sudo docker network create deploy-network
-    cd "$DEPLOY_ROOT/db" && sudo docker compose up -d
+    cd "$DEPLOY_ROOT/db" && compose up -d
 
     echo -e "Waiting for databases (up to 2 mins)..."
     DATABASES_READY=0
@@ -556,10 +565,10 @@ phase6_start_services_db_init() {
     ensure_postgres_app_db "activepieces" "ap_user" "$AP_DB_PASS"
     ensure_postgres_app_db "huginn" "huginn_user" "$HUGINN_DB_PASS"
 
-    cd "$DEPLOY_ROOT/webserver" && sudo docker compose up -d --build
-    cd "$DEPLOY_ROOT/automation" && sudo docker compose up -d
-    cd "$DEPLOY_ROOT/storage" && sudo docker compose up -d
-    cd "$DEPLOY_ROOT/proxy" && sudo docker compose up -d
+    cd "$DEPLOY_ROOT/webserver" && compose up -d --build
+    cd "$DEPLOY_ROOT/automation" && compose up -d
+    cd "$DEPLOY_ROOT/storage" && compose up -d
+    cd "$DEPLOY_ROOT/proxy" && compose up -d
 
 }
 

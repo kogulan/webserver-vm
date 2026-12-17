@@ -24,11 +24,10 @@ migrate_postgres() {
     if sudo test -d "$postgres_data_dir/data"; then
         # Ensure container is stopped before moving files
         # Try both with and without explicit file path to be compatible with setup and update scripts
-        if [ -f "$deploy_root/db/docker-compose.yml" ]; then
-            sudo docker compose -f "$deploy_root/db/docker-compose.yml" stop postgres 2>/dev/null || true
-        else
-            sudo docker compose stop postgres 2>/dev/null || true
-        fi
+        sudo docker compose \
+            --env-file "$deploy_root/versions.env" \
+            --env-file "$deploy_root/db/.env" \
+            -f "$deploy_root/db/docker-compose.yml" stop postgres 2>/dev/null || true
 
         echo -e "${YELLOW}Converting legacy Postgres data structure to flat format...${NC}"
 

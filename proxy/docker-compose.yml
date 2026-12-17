@@ -1,6 +1,6 @@
 services:
   nginx:
-    image: nginx:stable-alpine
+    image: ${NGINX_IMAGE:?must be set in versions.env}
     container_name: nginx-proxy
     restart: always
     environment:

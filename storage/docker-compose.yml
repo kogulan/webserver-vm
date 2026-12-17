@@ -1,6 +1,6 @@
 services:
   sftp:
-    image: emberstack/sftp:latest
+    image: ${SFTP_IMAGE:?must be set in versions.env}
     container_name: sftp-server
     restart: always
     environment:

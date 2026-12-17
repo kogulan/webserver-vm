@@ -1,6 +1,6 @@
 services:
   n8n:
-    image: n8nio/n8n:latest
+    image: ${N8N_IMAGE:?must be set in versions.env}
     container_name: n8n-automation
     restart: always
     environment:
@@ -31,7 +31,7 @@ services:
         max-file: "3"
 
   activepieces:
-    image: activepieces/activepieces:latest
+    image: ${ACTIVEPIECES_IMAGE:?must be set in versions.env}
     container_name: activepieces-automation
     restart: always
     environment:
@@ -63,7 +63,7 @@ services:
         max-file: "3"
 
   huginn:
-    image: ghcr.io/huginn/huginn:latest
+    image: ${HUGINN_IMAGE:?must be set in versions.env}
     container_name: huginn-automation
     restart: always
     depends_on:
@@ -111,7 +111,7 @@ services:
         max-file: "3"
 
   redis:
-    image: redis:alpine
+    image: ${REDIS_IMAGE:?must be set in versions.env}
     container_name: redis
     restart: always
     environment:

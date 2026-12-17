@@ -1,4 +1,5 @@
-FROM php:8.3-fpm-alpine
+ARG PHP_IMAGE
+FROM ${PHP_IMAGE}
 
 # Install system dependencies for Alpine
 RUN apk update && apk add --no-cache \

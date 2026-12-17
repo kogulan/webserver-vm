@@ -2,14 +2,10 @@
 
 # Script to handle SSL setup based on user choice
 
-sanitize_domain() {
-    local domain="$1"
-    # Remove protocol (http:// or https://)
-    domain=$(echo "$domain" | sed -E 's|^https?://||i')
-    # Remove trailing slash
-    domain="${domain%/}"
-    echo "$domain"
-}
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Shared helpers (sanitize_domain, colors)
+source "$SCRIPT_DIR/utils.sh"
 
 MODE=$1 # selfsigned, letsencrypt, or none
 DOMAIN=$(sanitize_domain "$2")
@@ -29,26 +25,30 @@ if [ "$MODE" == "selfsigned" ]; then
 elif [ "$MODE" == "letsencrypt" ]; then
     echo "Ensuring port 80 is free for Certbot..."
 
-    # 1. Stop the docker proxy (needs versions.env so Compose can resolve image tags)
+    # 1. Stop the docker proxy (needs versions.env so Compose can resolve image tags).
+    #    Ignored on a fresh install, where the proxy has never been started.
     cd /opt/deploy/proxy && sudo docker compose --env-file /opt/deploy/versions.env stop || true
 
     # 2. Stop host-based web servers that might be running
     sudo systemctl stop nginx 2>/dev/null || true
     sudo systemctl stop apache2 2>/dev/null || true
 
-    # 3. Kill anything else on port 80
-    if command -v lsof >/dev/null; then
-        PID_80=$(sudo lsof -t -i :80)
-        if [ ! -z "$PID_80" ]; then
-            echo "Killing process on port 80 (PID: $PID_80)..."
-            sudo kill -9 $PID_80 || true
-        fi
+    # 3. Check port 80 again. Do not kill anything automatically: report it and stop.
+    sleep 2
+    PORT_80_PIDS=$(sudo lsof -t -i :80 2>/dev/null || true)
+    if [ -n "$PORT_80_PIDS" ]; then
+        echo -e "${RED}Port 80 is still in use. Certbot needs it free.${NC}"
+        echo -e "${YELLOW}Processes holding port 80:${NC}"
+        sudo lsof -i :80 -P -n 2>/dev/null || true
+        echo -e "${YELLOW}Stop the process above yourself, then run setup again. Nothing was killed.${NC}"
+        exit 1
     fi
 
-    # Prepare domains list
+    # Certificate covers the main domain and the subdomains used in subdomain mode.
+    # ftp. is not included: no service uses it, and a missing DNS record would fail the whole request.
     DOMAINS="-d $DOMAIN"
     if [ "$ACCESS_MODE" == "1" ]; then
-        DOMAINS="$DOMAINS -d db.$DOMAIN -d n8n.$DOMAIN -d ap.$DOMAIN -d huginn.$DOMAIN -d ftp.$DOMAIN"
+        DOMAINS="$DOMAINS -d db.$DOMAIN -d n8n.$DOMAIN -d ap.$DOMAIN -d huginn.$DOMAIN"
     fi
 
     echo "Running Certbot for $DOMAINS..."

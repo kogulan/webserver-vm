@@ -230,6 +230,8 @@ phase0_preflight_checks() {
         sudo cp -a "$SCRIPT_DIR/scripts/." "$DEPLOY_ROOT/scripts/"
         sudo cp -a "$SCRIPT_DIR/templates/." "$DEPLOY_ROOT/templates/"
         sudo cp -a "$SCRIPT_DIR/versions.env" "$DEPLOY_ROOT/versions.env"
+        sudo cp -a "$SCRIPT_DIR/update.sh" "$DEPLOY_ROOT/update.sh"
+        sudo chmod +x "$DEPLOY_ROOT/update.sh"
         sudo chmod +x "$DEPLOY_ROOT/setup.sh" "$DEPLOY_ROOT"/scripts/*.sh
     fi
 

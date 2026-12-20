@@ -1,6 +1,7 @@
 #!/bin/bash
 
-# Test runner for shell script unit tests
+# Test runner: runs every test file in tests/, then ShellCheck on the scripts.
+# Run from the repo root:  bash run_tests.sh
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -26,6 +27,23 @@ for test_file in "${TEST_FILES[@]}"; do
         TOTAL_FAILED=$((TOTAL_FAILED + 1))
     fi
 done
+
+echo -e "\n--- ShellCheck ---"
+if ! command -v shellcheck >/dev/null 2>&1; then
+    echo -e "${RED}shellcheck is not installed. Install it with: sudo apt install -y shellcheck${NC}"
+    TOTAL_FAILED=$((TOTAL_FAILED + 1))
+else
+    # SC1091 ("cannot follow sourced file") is skipped on purpose: scripts load
+    # scripts/utils.sh through a path computed at runtime, which ShellCheck cannot follow.
+    # Every other finding fails the run.
+    if shellcheck -e SC1091 setup.sh update.sh scripts/*.sh; then
+        echo -e "${GREEN}Result: SUCCESS${NC}"
+        TOTAL_PASSED=$((TOTAL_PASSED + 1))
+    else
+        echo -e "${RED}Result: FAILED${NC}"
+        TOTAL_FAILED=$((TOTAL_FAILED + 1))
+    fi
+fi
 
 echo -e "\n========================================"
 echo -e "Final Summary:"

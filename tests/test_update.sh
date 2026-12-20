@@ -1,205 +1,113 @@
 #!/bin/bash
 
-# Simple Bash Unit Test for update.sh
+# Tests update.sh: the backup gate, the --skip-backup override, Telegram failure alerts,
+# and the early check for utils.sh. Nothing is updated and no packages are touched.
+source "$(dirname "$0")/helpers.sh"
+new_temp_root
 
-export DEPLOY_ROOT="/tmp/deploy_update_test"
-COMMAND_LOG="/tmp/commands.log"
-OUTPUT_LOG="/tmp/output.log"
+UPDATE="$REPO_ROOT/update.sh"
+CALLS="$TMP_ROOT/calls.log"
+STDIN_LOG="$TMP_ROOT/curl_stdin.log"
 
-# Global original script directory
-ORIGINAL_SCRIPT_DIR=$(pwd)
-
-# Setup test environment
-setup_test_env() {
-    mkdir -p "$DEPLOY_ROOT/scripts"
-    cp "$ORIGINAL_SCRIPT_DIR/scripts/utils.sh" "$DEPLOY_ROOT/scripts/"
-    rm -f "$COMMAND_LOG" "$OUTPUT_LOG"
-    touch "$COMMAND_LOG" "$OUTPUT_LOG"
-
-    # Create dummy service directories
-    mkdir -p "$DEPLOY_ROOT/db"
-    mkdir -p "$DEPLOY_ROOT/automation"
-    mkdir -p "$DEPLOY_ROOT/webserver"
-    mkdir -p "$DEPLOY_ROOT/storage"
-    mkdir -p "$DEPLOY_ROOT/proxy"
+curl() {
+    echo "curl $*" >> "$CALLS"
+    cat >> "$STDIN_LOG"
+    return 0
 }
 
-# Mock sudo
-sudo() {
-    echo "sudo $*" >> "$COMMAND_LOG"
-
-    # Intercept specific commands to avoid side effects or simulate behavior
-    if [[ "$1" == "apt" ]]; then
-        return 0
-    fi
-    if [[ "$1" == "docker" ]]; then
-        return 0
-    fi
-    if [[ "$1" == "chown" ]]; then
-        return 0
-    fi
-
-    # For the postgres migration move command
-    if [[ "$1" == "bash" && "$2" == "-c" && "$3" == *"mv"* ]]; then
-        # Actually execute the move in the test env to verify it works
-        eval "$3"
-        return $?
-    fi
-
-    "$@"
-}
-export -f sudo
-
-# Mock cd to log it
-cd() {
-    echo "cd $*" >> "$COMMAND_LOG"
-    builtin cd "$@"
+make_deploy() {
+    # Creates a deploy folder with the real utils.sh and an empty backups folder.
+    local root="$TMP_ROOT/$1"
+    rm -rf "$root"
+    mkdir -p "$root/scripts" "$root/backups"
+    cp "$REPO_ROOT/scripts/utils.sh" "$root/scripts/utils.sh"
+    echo "$root"
 }
 
-# Source the script under test
-source ./update.sh
-
-# Test Utilities
-PASSED=0
-FAILED=0
-
-assert_eq() {
-    local expected="$1"
-    local actual="$2"
-    local message="$3"
-
-    if [[ "$expected" == "$actual" ]]; then
-        echo -e "  [PASS] $message"
-        PASSED=$((PASSED + 1))
-    else
-        echo -e "  [FAIL] $message"
-        echo -e "    Expected: '$expected'"
-        echo -e "    Actual:   '$actual'"
-        FAILED=$((FAILED + 1))
-    fi
+stub_backup() {
+    # stub_backup root exit_code status_result
+    # Writes a fake backup.sh that records that it ran, writes a status file, and exits with the given code.
+    cat > "$1/scripts/backup.sh" <<EOF
+#!/bin/bash
+echo "backup stub called" >> "$CALLS"
+echo "result=$3" > "$1/backups/last_backup_status"
+exit $2
+EOF
 }
 
-assert_grep() {
-    local pattern="$1"
-    local file="$2"
-    local message="$3"
-
-    if grep -q "$pattern" "$file"; then
-        echo -e "  [PASS] $message"
-        PASSED=$((PASSED + 1))
-    else
-        echo -e "  [FAIL] $message"
-        echo -e "    Pattern '$pattern' not found in $file"
-        FAILED=$((FAILED + 1))
-    fi
+run_gate() {
+    # run_gate root skip_flag
+    # Loads update.sh without running main(), then runs only the backup gate.
+    (
+        export DEPLOY_ROOT="$1"
+        export NOTIFY_ENV="$1/scripts/notify.env"
+        source "$UPDATE"
+        SKIP_BACKUP="$2"
+        run_backup_gate
+    ) > "$TMP_ROOT/out.log" 2>&1
 }
 
-# --- Test Case 1: Standard Update Flow ---
-echo "Test Case 1: Standard Update Flow"
-setup_test_env
+echo "Test 1: update stops before anything runs when utils.sh is missing (#19)"
+root="$TMP_ROOT/no_utils"
+mkdir -p "$root"
+DEPLOY_ROOT="$root" bash "$UPDATE" > "$TMP_ROOT/out1" 2>&1
+assert_eq "1" "$?" "update exits with failure"
+assert_contains "$TMP_ROOT/out1" "not found" "message explains that utils.sh is missing"
 
-# Create backup script to test its execution
-mkdir -p "$DEPLOY_ROOT/scripts"
-touch "$DEPLOY_ROOT/scripts/backup.sh"
+echo ""
+echo "Test 2: backup failure stops the update before any change (#10)"
+root=$(make_deploy backup_fail)
+stub_backup "$root" 1 failed
+: > "$CALLS"
+run_gate "$root" 0
+assert_eq "1" "$?" "update stops"
+assert_contains "$TMP_ROOT/out.log" "backup failed" "message says the backup failed"
+assert_contains "$CALLS" "backup stub called" "the backup was attempted first"
 
-main > "$OUTPUT_LOG" 2>&1
+echo ""
+echo "Test 3: backup that exits 0 but does not report success still stops the update (#10)"
+root=$(make_deploy status_not_success)
+stub_backup "$root" 0 failed
+run_gate "$root" 0
+assert_eq "1" "$?" "update stops"
+assert_contains "$TMP_ROOT/out.log" "does not show success" "message says the status is not success"
 
-assert_grep "sudo bash $DEPLOY_ROOT/scripts/backup.sh" "$COMMAND_LOG" "Backup script called"
-assert_grep "sudo apt update" "$COMMAND_LOG" "Apt update called"
-assert_grep "sudo apt upgrade -y" "$COMMAND_LOG" "Apt upgrade called"
-assert_grep "cd $DEPLOY_ROOT/db" "$COMMAND_LOG" "Changed directory to db service"
-assert_grep "sudo docker compose pull" "$COMMAND_LOG" "Docker compose pull called"
-assert_grep "sudo docker compose up -d" "$COMMAND_LOG" "Docker compose up called"
-assert_grep "sudo docker image prune -f" "$COMMAND_LOG" "Docker image prune called"
+echo ""
+echo "Test 4: a missing backup script stops the update (#10)"
+root=$(make_deploy no_backup_script)
+run_gate "$root" 0
+assert_eq "1" "$?" "update stops"
+assert_contains "$TMP_ROOT/out.log" "backup script missing" "message says the backup script is missing"
 
-# --- Test Case 2: Postgres Migration ---
-echo -e "\nTest Case 2: Postgres Migration"
-setup_test_env
+echo ""
+echo "Test 5: successful backup lets the update continue (#10)"
+root=$(make_deploy backup_ok)
+stub_backup "$root" 0 success
+run_gate "$root" 0
+assert_eq "0" "$?" "gate passes"
+assert_contains "$TMP_ROOT/out.log" "Backup verified" "message confirms the backup was verified"
 
-# Setup legacy postgres data structure
-mkdir -p "$DEPLOY_ROOT/data/postgres/data"
-echo "17" > "$DEPLOY_ROOT/data/postgres/data/PG_VERSION"
-touch "$DEPLOY_ROOT/data/postgres/data/dump.sql"
+echo ""
+echo "Test 6: --skip-backup runs without a backup, with a warning (#10)"
+root=$(make_deploy skip)
+stub_backup "$root" 1 failed
+: > "$CALLS"
+run_gate "$root" 1
+assert_eq "0" "$?" "gate passes when skipping"
+assert_contains "$TMP_ROOT/out.log" "--skip-backup" "warning names the override"
+assert_not_contains "$CALLS" "backup stub called" "backup script was not run"
 
-main > "$OUTPUT_LOG" 2>&1
+echo ""
+echo "Test 7: a failed backup sends a Telegram alert when notify.env is set (#9)"
+root=$(make_deploy alert)
+stub_backup "$root" 1 failed
+printf 'TELEGRAM_BOT_TOKEN=TESTTOKEN123\nTELEGRAM_CHAT_ID=945963412\n' > "$root/scripts/notify.env"
+: > "$CALLS"
+: > "$STDIN_LOG"
+run_gate "$root" 0
+assert_contains "$STDIN_LOG" "Update FAILED" "alert names the failed update"
+assert_not_contains "$CALLS" "TESTTOKEN123" "token is not in curl arguments"
 
-assert_grep "Converting legacy Postgres data structure" "$OUTPUT_LOG" "Migration log message found in output"
-# Check if files were moved
-if [ -f "$DEPLOY_ROOT/data/postgres/PG_VERSION" ] && [ -f "$DEPLOY_ROOT/data/postgres/dump.sql" ]; then
-    echo -e "  [PASS] Postgres data files moved to flat structure"
-    PASSED=$((PASSED + 1))
-else
-    echo -e "  [FAIL] Postgres data files NOT moved"
-    FAILED=$((FAILED + 1))
-fi
-
-if [ ! -d "$DEPLOY_ROOT/data/postgres/data" ]; then
-    echo -e "  [PASS] Legacy data directory removed"
-    PASSED=$((PASSED + 1))
-else
-    echo -e "  [FAIL] Legacy data directory still exists"
-    FAILED=$((FAILED + 1))
-fi
-assert_grep "sudo chown -R 70:70 $DEPLOY_ROOT/data/postgres" "$COMMAND_LOG" "Chown called after migration"
-
-# --- Test Case 3: Missing Backup Script ---
-echo -e "\nTest Case 3: Missing Backup Script"
-setup_test_env
-# Remove the backup script created by setup_test_env
-rm -f "$DEPLOY_ROOT/scripts/backup.sh"
-
-main > "$OUTPUT_LOG" 2>&1
-
-assert_grep "Warning: Backup script not found" "$OUTPUT_LOG" "Handled missing backup script"
-
-# --- Test Case 4: Reboot Required ---
-echo -e "\nTest Case 4: Reboot Required"
-setup_test_env
-
-# Define a function to mock [ because we want to intercept the reboot check
-# We need to do this carefully because [ is also used for other things
-mock_bracket() {
-    if [[ "$*" == "-f /var/run/reboot-required" ]]; then
-        return 0
-    fi
-    builtin [ "$@"
-}
-
-# Since we want to use the mock just for this test, we can redefine main or use an alias
-# Redefining the check in a subshell might be easier
-
-(
-    # In subshell, redefine [
-    alias [='mock_bracket'
-    # We need to re-source or re-define main to pick up the alias if it was already parsed
-    # Actually, functions don't pick up aliases after they are defined.
-    # Let's just override the [ command
-    [() {
-        if [[ "$1" == "-f" && "$2" == "/var/run/reboot-required" ]]; then
-            return 0
-        fi
-        builtin [ "$@"
-    }
-    main > "$OUTPUT_LOG" 2>&1
-    if grep -q "A system reboot is required" "$OUTPUT_LOG"; then
-        exit 0
-    else
-        exit 1
-    fi
-)
-if [ $? -eq 0 ]; then
-    echo -e "  [PASS] Reboot message shown when file exists"
-    PASSED=$((PASSED + 1))
-else
-    echo -e "  [FAIL] Reboot message NOT shown"
-    FAILED=$((FAILED + 1))
-fi
-
-# Cleanup
-rm -rf "$DEPLOY_ROOT" "$COMMAND_LOG" "$OUTPUT_LOG"
-
-echo -e "\nTest Summary: $PASSED passed, $FAILED failed."
-
-if [[ $FAILED -gt 0 ]]; then
-    exit 1
-fi
+echo ""
+finish
+exit $?

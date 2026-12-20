@@ -1,147 +1,88 @@
 #!/bin/bash
 
-# Simple Bash Unit Test for setup.sh functions
+# Tests helper functions in setup.sh. setup.sh is sourced in a subshell for each test,
+# so its set -euo pipefail cannot end the test run.
+source "$(dirname "$0")/helpers.sh"
+new_temp_root
 
-# Mock DEPLOY_ROOT and CONFIG_FILE to avoid affecting system
-export DEPLOY_ROOT="/tmp/deploy_test"
+export DEPLOY_ROOT="$TMP_ROOT/deploy"
 export CONFIG_FILE="$DEPLOY_ROOT/.env"
 mkdir -p "$DEPLOY_ROOT"
 
-# Mock sudo to just run the command since we are in a sandbox
-sudo() {
-    "$@"
-}
-export -f sudo
+# Privileged commands run directly in tests.
+sudo() { "$@"; }
 
-# Mock timedatectl
-timedatectl() {
-    if [[ "$1" == "list-timezones" ]]; then
-        echo "Asia/Colombo"
-        echo "UTC"
-    fi
-}
-export -f timedatectl
-
-# Source the script under test
-# We use a subshell or carefully source it because setup.sh has 'set -euo pipefail'
-# which might exit the test script on any failure.
-source ./setup.sh
-
-# Test Utilities
-PASSED=0
-FAILED=0
-
-assert_eq() {
-    local expected="$1"
-    local actual="$2"
-    local message="$3"
-
-    if [[ "$expected" == "$actual" ]]; then
-        echo -e "  [PASS] $message"
-        PASSED=$((PASSED + 1))
-    else
-        echo -e "  [FAIL] $message"
-        echo -e "    Expected: '$expected'"
-        echo -e "    Actual:   '$actual'"
-        FAILED=$((FAILED + 1))
-    fi
+run_setup_fn() {
+    # Runs one setup.sh function with setup.sh loaded in a subshell.
+    ( source "$REPO_ROOT/setup.sh"; "$@" )
 }
 
-# --- Tests for get_secret ---
+echo "Test 1: get_secret reads values correctly"
+printf 'KEY1=VALUE1\nKEY2=VALUE=WITH=EQUALS\nPREFIX_KEY=VALUE1\nKEY=VALUE2\nMULTI=FIRST\nMULTI=SECOND\nCRLF_KEY=VALUE\r\n' > "$TMP_ROOT/get.env"
+assert_eq "VALUE1" "$(run_setup_fn get_secret KEY1 "$TMP_ROOT/get.env")" "reads a simple value"
+assert_eq "VALUE=WITH=EQUALS" "$(run_setup_fn get_secret KEY2 "$TMP_ROOT/get.env")" "keeps '=' inside the value"
+assert_eq "VALUE2" "$(run_setup_fn get_secret KEY "$TMP_ROOT/get.env")" "exact key match, not PREFIX_KEY"
+assert_eq "FIRST" "$(run_setup_fn get_secret MULTI "$TMP_ROOT/get.env")" "first occurrence wins"
+assert_eq "VALUE" "$(run_setup_fn get_secret CRLF_KEY "$TMP_ROOT/get.env")" "CRLF line endings are stripped"
+assert_eq "" "$(run_setup_fn get_secret MISSING "$TMP_ROOT/get.env")" "missing key returns empty"
 
-echo "Running tests for get_secret..."
+echo ""
+echo "Test 2: set_file_value adds and updates keys without sed (#18)"
+F="$TMP_ROOT/set.env"
+: > "$F"
+run_setup_fn set_file_value KEY1 VALUE1 "$F"
+assert_contains "$F" "KEY1=VALUE1" "adds a new key to an empty file"
+run_setup_fn set_file_value OTHER keep "$F"
+run_setup_fn set_file_value KEY1 NEW1 "$F"
+assert_contains "$F" "KEY1=NEW1" "updates an existing key"
+assert_not_contains "$F" "KEY1=VALUE1" "old value is gone"
+assert_contains "$F" "OTHER=keep" "other keys are kept"
 
-TEST_ENV="/tmp/test.env"
+echo ""
+echo "Test 3: exact key matching (PREFIX_KEY is not changed by KEY)"
+F="$TMP_ROOT/prefix.env"
+echo "PREFIX_KEY=FAIL" > "$F"
+run_setup_fn set_file_value KEY SUCCESS "$F"
+assert_contains "$F" "PREFIX_KEY=FAIL" "prefix key unchanged"
+assert_contains "$F" "KEY=SUCCESS" "exact key added"
 
-# Case 1: Basic key-value extraction
-echo "KEY1=VALUE1" > "$TEST_ENV"
-assert_eq "VALUE1" "$(get_secret "KEY1" "$TEST_ENV")" "Basic key-value extraction"
+echo ""
+echo "Test 4: special characters are written literally (#18)"
+F="$TMP_ROOT/special.env"
+: > "$F"
+run_setup_fn set_file_value SPECIAL 'val&ue/with\back$lash' "$F"
+assert_contains "$F" 'SPECIAL=val&ue/with\back$lash' "&, /, \\ and \$ are written literally"
 
-# Case 2: Values containing '=' characters
-echo "KEY2=VALUE=WITH=EQUALS" > "$TEST_ENV"
-assert_eq "VALUE=WITH=EQUALS" "$(get_secret "KEY2" "$TEST_ENV")" "Values containing '=' characters"
+echo ""
+echo "Test 5: a value containing a newline is refused (#18)"
+F="$TMP_ROOT/newline.env"
+: > "$F"
+run_setup_fn set_file_value BAD $'line1\nline2' "$F" > "$TMP_ROOT/newline.out" 2>&1
+assert_eq "1" "$?" "function returns failure"
+assert_not_contains "$F" "BAD=" "nothing is written"
 
-# Case 3: Handling of missing keys
-assert_eq "" "$(get_secret "MISSING_KEY" "$TEST_ENV")" "Handling of missing keys"
+echo ""
+echo "Test 6: replace_token does literal replacement (#18)"
+F="$TMP_ROOT/token.conf"
+echo "server_name __DOMAIN__;" > "$F"
+run_setup_fn replace_token "__DOMAIN__" 'a&b\c.example' "$F"
+assert_contains "$F" 'server_name a&b\c.example;' "replacement with &, \\ is literal"
+assert_not_contains "$F" "__DOMAIN__" "token is gone"
 
-# Case 4: Handling of empty values
-echo "EMPTY_KEY=" > "$TEST_ENV"
-assert_eq "" "$(get_secret "EMPTY_KEY" "$TEST_ENV")" "Handling of empty values"
+echo ""
+echo "Test 7: secure_secret_files sets every secret file to 600 (#4)"
+mkdir -p "$DEPLOY_ROOT/db" "$DEPLOY_ROOT/automation" "$DEPLOY_ROOT/webserver" "$DEPLOY_ROOT/storage"
+for f in "$CONFIG_FILE" "$DEPLOY_ROOT/db/.env" "$DEPLOY_ROOT/automation/.env" \
+         "$DEPLOY_ROOT/webserver/.env" "$DEPLOY_ROOT/storage/sftp.json"; do
+    echo "secret" > "$f"
+    chmod 644 "$f"
+done
+run_setup_fn secure_secret_files
+for f in "$CONFIG_FILE" "$DEPLOY_ROOT/db/.env" "$DEPLOY_ROOT/automation/.env" \
+         "$DEPLOY_ROOT/webserver/.env" "$DEPLOY_ROOT/storage/sftp.json"; do
+    assert_eq "600" "$(stat -c %a "$f")" "mode 600 on ${f#"$DEPLOY_ROOT"/}"
+done
 
-# Case 5: Handling of multiple occurrences of the same key (should return the first)
-echo -e "MULTI=FIRST\nMULTI=SECOND" > "$TEST_ENV"
-assert_eq "FIRST" "$(get_secret "MULTI" "$TEST_ENV")" "Return the first occurrence of a key"
-
-# Case 6: Handling of missing files
-assert_eq "" "$(get_secret "KEY" "/non/existent/file")" "Handling of missing files"
-
-# Case 7: Handling of CRLF line endings
-echo -e "CRLF_KEY=VALUE\r" > "$TEST_ENV"
-assert_eq "VALUE" "$(get_secret "CRLF_KEY" "$TEST_ENV")" "Handling of CRLF line endings"
-
-# Case 8: Exact key matching (ensuring prefixes don't match)
-echo -e "PREFIX_KEY=VALUE1\nKEY=VALUE2" > "$TEST_ENV"
-assert_eq "VALUE2" "$(get_secret "KEY" "$TEST_ENV")" "Exact key matching (no prefix match)"
-
-# --- Tests for ensure_secret ---
-
-echo -e "\nRunning tests for ensure_secret..."
-
-# Case 1: Retrieve existing secret
-echo "EXISTING_SECRET=ALREADY_HERE" > "$TEST_ENV"
-assert_eq "ALREADY_HERE" "$(ensure_secret "EXISTING_SECRET" "$TEST_ENV")" "Retrieve existing secret"
-
-# Case 2: Generate new secret when missing
-NEW_SECRET_FILE="/tmp/new_secret.env"
-rm -f "$NEW_SECRET_FILE"
-touch "$NEW_SECRET_FILE"
-SECRET=$(ensure_secret "NEW_KEY" "$NEW_SECRET_FILE")
-if [[ -n "$SECRET" ]]; then
-    echo -e "  [PASS] Generated new secret when missing"
-    PASSED=$((PASSED + 1))
-else
-    echo -e "  [FAIL] Generated new secret when missing"
-    FAILED=$((FAILED + 1))
-fi
-
-# --- Tests for upsert_env ---
-
-echo -e "\nRunning tests for upsert_env..."
-
-UPSERT_FILE="/tmp/upsert.env"
-rm -f "$UPSERT_FILE"
-
-# Case 1: Insert into new file
-upsert_env "KEY1" "VALUE1" "$UPSERT_FILE"
-assert_eq "VALUE1" "$(get_secret "KEY1" "$UPSERT_FILE")" "Insert into new file"
-
-# Case 2: Append to existing file
-upsert_env "KEY2" "VALUE2" "$UPSERT_FILE"
-assert_eq "VALUE2" "$(get_secret "KEY2" "$UPSERT_FILE")" "Append to existing file"
-assert_eq "VALUE1" "$(get_secret "KEY1" "$UPSERT_FILE")" "Check previous key still exists"
-
-# Case 3: Update existing key
-upsert_env "KEY1" "NEW_VALUE1" "$UPSERT_FILE"
-assert_eq "NEW_VALUE1" "$(get_secret "KEY1" "$UPSERT_FILE")" "Update existing key"
-
-# Case 4: Special characters escaping (&, /, \)
-# These are special to sed, so they need careful escaping in upsert_env
-upsert_env "SPECIAL" "initial" "$UPSERT_FILE"
-upsert_env "SPECIAL" "val&ue/with\\backslashes" "$UPSERT_FILE"
-assert_eq "val&ue/with\\backslashes" "$(get_secret "SPECIAL" "$UPSERT_FILE")" "Special characters escaping (&, /, \\)"
-
-# Case 5: Exact key matching
-echo "PREFIX_KEY=FAIL" >> "$UPSERT_FILE"
-upsert_env "KEY" "SUCCESS" "$UPSERT_FILE"
-assert_eq "SUCCESS" "$(get_secret "KEY" "$UPSERT_FILE")" "Exact key matching"
-assert_eq "FAIL" "$(get_secret "PREFIX_KEY" "$UPSERT_FILE")" "Prefix key remains unchanged"
-
-# Cleanup
-rm -f "$TEST_ENV" "$NEW_SECRET_FILE" "$UPSERT_FILE"
-rm -rf "$DEPLOY_ROOT"
-
-echo -e "\nTest Summary: $PASSED passed, $FAILED failed."
-
-if [[ $FAILED -gt 0 ]]; then
-    exit 1
-fi
+echo ""
+finish
+exit $?

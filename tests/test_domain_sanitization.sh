@@ -1,47 +1,25 @@
 #!/bin/bash
 
-# Test script for sanitize_domain function
+# Tests sanitize_domain from scripts/utils.sh, the one shared copy (decision #22).
+source "$(dirname "$0")/helpers.sh"
+source "$REPO_ROOT/scripts/utils.sh"
 
-sanitize_domain() {
-    local domain="$1"
-    # Remove protocol (http:// or https://)
-    domain=$(echo "$domain" | sed -E 's|^https?://||i')
-    # Remove trailing slash
-    domain="${domain%/}"
-    echo "$domain"
+echo "Test: sanitize_domain"
+check() {
+    assert_eq "$2" "$(sanitize_domain "$1")" "sanitize '$1' -> '$2'"
 }
+check "example.com" "example.com"
+check "http://example.com" "example.com"
+check "https://example.com" "example.com"
+check "https://example.com/" "example.com"
+check "HTTP://EXAMPLE.COM" "EXAMPLE.COM"
+check "https://sub.example.com/path" "sub.example.com/path"
 
-declare -a inputs=(
-    "example.com"
-    "http://example.com"
-    "https://example.com"
-    "https://example.com/"
-    "HTTP://EXAMPLE.COM"
-    "https://sub.example.com/path"
-)
+echo ""
+echo "Test: no duplicate copies of sanitize_domain"
+assert_eq "0" "$(grep -c 'sanitize_domain()' "$REPO_ROOT/setup.sh" || true)" "setup.sh does not define its own copy"
+assert_eq "0" "$(grep -c 'sanitize_domain()' "$REPO_ROOT/scripts/ssl_setup.sh" || true)" "ssl_setup.sh does not define its own copy"
 
-declare -a expecteds=(
-    "example.com"
-    "example.com"
-    "example.com"
-    "example.com"
-    "EXAMPLE.COM"
-    "sub.example.com/path"
-)
-
-exit_code=0
-
-for i in "${!inputs[@]}"; do
-    input="${inputs[$i]}"
-    expected="${expecteds[$i]}"
-    actual=$(sanitize_domain "$input")
-
-    if [ "$actual" == "$expected" ]; then
-        echo -e "\e[32mPASS\e[0m: input='$input', expected='$expected', actual='$actual'"
-    else
-        echo -e "\e[31mFAIL\e[0m: input='$input', expected='$expected', actual='$actual'"
-        exit_code=1
-    fi
-done
-
-exit $exit_code
+echo ""
+finish
+exit $?

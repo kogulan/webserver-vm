@@ -5,7 +5,7 @@
 #   1. Backup. This is a hard gate: if it fails, nothing else runs.
 #   2. Update OS packages.
 #   3. Pull and restart each stack using the exact versions in versions.env.
-#   4. Check that every container is running and not restarting.
+#   4. Check that every service answers on its port.
 # A Telegram message is sent whenever a step fails.
 #
 # Options:
@@ -21,19 +21,12 @@ HOST_LABEL="$(hostname)"
 SKIP_BACKUP=0
 
 SERVICES=(db automation webserver storage proxy)
-CONTAINERS=(
-    postgres-db mariadb-db adminer redis
-    n8n-automation activepieces-automation huginn-automation
-    php-webserver sftp-server nginx-proxy
-)
 
 # Colors (defined here so they exist even if utils.sh is missing)
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m'
-
-declare -A RESTARTS_BEFORE=()
 
 # -----------------------------------------------------------------------------
 # Load shared helpers (decision #19: fail before changing anything if missing)
@@ -89,10 +82,6 @@ compose() {
     docker compose "${args[@]}" "$@"
 }
 
-restart_count() {
-    docker inspect -f '{{.RestartCount}}' "$1" 2>/dev/null || echo "missing"
-}
-
 # -----------------------------------------------------------------------------
 # Steps
 # -----------------------------------------------------------------------------
@@ -130,21 +119,12 @@ update_stacks() {
     done
 }
 
-check_containers() {
-    # Give containers time to start or crash before checking.
-    sleep 60
-    local c state now
-    for c in "${CONTAINERS[@]}"; do
-        state=$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo "missing")
-        if [ "$state" != "running" ]; then
-            fail "container $c is $state after the update"
-        fi
-        now=$(restart_count "$c")
-        if [ "$now" != "${RESTARTS_BEFORE[$c]:-}" ]; then
-            fail "container $c restarted during the update (possible crash loop)"
-        fi
-    done
-    echo -e "${GREEN}All containers are running.${NC}"
+check_services() {
+    echo "Checking that every service answers on its port (up to 3 min each)..."
+    if ! check_all_services; then
+        fail "these services are not answering after the update: $FAILED_SERVICES"
+    fi
+    echo -e "${GREEN}All services are answering.${NC}"
 }
 
 # -----------------------------------------------------------------------------
@@ -174,17 +154,11 @@ main() {
     DEBIAN_FRONTEND=noninteractive apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
 
-    # Record restart counts before anything is restarted.
-    local c
-    for c in "${CONTAINERS[@]}"; do
-        RESTARTS_BEFORE[$c]=$(restart_count "$c")
-    done
-
     echo -e "${YELLOW}[3/5] Updating Docker containers...${NC}"
     update_stacks
 
-    echo -e "${YELLOW}[4/5] Checking containers...${NC}"
-    check_containers
+    echo -e "${YELLOW}[4/5] Checking services...${NC}"
+    check_services
 
     echo -e "${YELLOW}[5/5] Cleaning up old Docker images...${NC}"
     docker image prune -f

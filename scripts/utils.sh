@@ -17,6 +17,65 @@ sanitize_domain() {
     echo "$domain"
 }
 
+# Each container and the port its app listens on inside the container.
+SERVICE_PORTS=(
+    "postgres-db:5432"
+    "mariadb-db:3306"
+    "adminer:8080"
+    "redis:6379"
+    "n8n-automation:5678"
+    "activepieces-automation:80"
+    "huginn-automation:3000"
+    "php-webserver:9000"
+    "sftp-server:22"
+    "nginx-proxy:80"
+)
+
+container_ip() {
+    docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" 2>/dev/null | awk '{print $1}'
+}
+
+tcp_open() {
+    # Succeeds if a TCP connection to ip:port is accepted within 3 seconds.
+    local ip="$1" port="$2"
+    timeout 3 bash -c "exec 3<>/dev/tcp/$ip/$port" 2>/dev/null
+}
+
+wait_for_port() {
+    # Waits until the container is running and its port accepts connections.
+    local name="$1" port="$2" limit="${3:-180}"
+    local waited=0 state ip
+    while [ "$waited" -lt "$limit" ]; do
+        state=$(docker inspect -f '{{.State.Status}}' "$name" 2>/dev/null || echo "missing")
+        if [ "$state" == "running" ]; then
+            ip=$(container_ip "$name")
+            if [ -n "$ip" ] && tcp_open "$ip" "$port"; then
+                return 0
+            fi
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    return 1
+}
+
+check_all_services() {
+    # Checks every entry in SERVICE_PORTS. Names of failures are left in FAILED_SERVICES.
+    FAILED_SERVICES=""
+    local entry name port
+    for entry in "${SERVICE_PORTS[@]}"; do
+        name="${entry%%:*}"
+        port="${entry##*:}"
+        if wait_for_port "$name" "$port" 180; then
+            echo -e "${GREEN}  OK    $name (port $port)${NC}"
+        else
+            echo -e "${RED}  FAIL  $name (port $port not answering)${NC}"
+            FAILED_SERVICES+="$name "
+        fi
+    done
+    [ -z "$FAILED_SERVICES" ]
+}
+
 migrate_postgres() {
     local deploy_root="$1"
     local postgres_data_dir="$deploy_root/data/postgres"

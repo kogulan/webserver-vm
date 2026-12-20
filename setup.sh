@@ -572,6 +572,15 @@ phase6_start_services_db_init() {
     cd "$DEPLOY_ROOT/storage" && compose up -d
     cd "$DEPLOY_ROOT/proxy" && compose up -d
 
+    echo -e "${YELLOW}Waiting for every service to answer on its port (up to 3 min each)...${NC}"
+    if ! check_all_services; then
+        echo -e "${RED}These services are not answering: $FAILED_SERVICES${NC}"
+        echo "Check their logs with: sudo docker logs <name>"
+        echo "Setup stopped before the final steps. Fix the service, then run setup again."
+        exit 1
+    fi
+    echo -e "${GREEN}All services are answering.${NC}"
+
 }
 
 phase7_final_firewall_credentials() {

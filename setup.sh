@@ -500,6 +500,50 @@ EOF
     replace_token "__AP_DOMAIN__" "ap.$MAIN_DOMAIN" "$DEPLOY_ROOT/proxy/conf.d/default.conf"
     replace_token "__HUGINN_DOMAIN__" "huginn.$MAIN_DOMAIN" "$DEPLOY_ROOT/proxy/conf.d/default.conf"
 
+    # Published ports depend on the access mode (decision #1).
+    # Subdomain mode: only 80 and 443 reach the host. Port mode: the four app ports too.
+    PROXY_PORTS="      - \"80:80\"
+      - \"443:443\""
+    if [ "$ACCESS_CHOICE" == "2" ]; then
+        PROXY_PORTS+="
+      - \"8080:8080\"
+      - \"5678:5678\"
+      - \"8081:8081\"
+      - \"3000:3000\""
+    fi
+
+    sudo tee "$DEPLOY_ROOT/proxy/docker-compose.yml" > /dev/null <<EOF
+services:
+  nginx:
+    image: \${NGINX_IMAGE:?must be set in versions.env}
+    container_name: nginx-proxy
+    restart: always
+    environment:
+      - TZ=\${TIMEZONE:-UTC}
+    ports:
+$PROXY_PORTS
+    volumes:
+      - /opt/deploy/proxy/conf.d:/etc/nginx/conf.d
+      - /opt/deploy/proxy/certs:/etc/nginx/certs
+      - /opt/deploy/data/nginx:/var/log/nginx
+      - /opt/deploy/data/web_root:/var/www/html
+    networks:
+      - deploy-network
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  deploy-network:
+    external: true
+EOF
+
 }
 
 phase5_configure_ssl() {
@@ -597,6 +641,12 @@ phase7_final_firewall_credentials() {
         done
     fi
     sudo ufw --force enable
+
+    if [ "$ACCESS_CHOICE" == "1" ]; then
+        for port in 8080 5678 8081 3000; do
+            sudo ufw delete allow "$port/tcp" > /dev/null 2>&1 || true
+        done
+    fi
 
     (sudo crontab -l 2>/dev/null; echo "0 2 * * 0 $DEPLOY_ROOT/scripts/backup.sh >> $DEPLOY_ROOT/backups/backup.log 2>&1") | sudo crontab - || true
 

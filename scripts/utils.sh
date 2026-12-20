@@ -17,6 +17,10 @@ sanitize_domain() {
     echo "$domain"
 }
 
+# -----------------------------------------------------------------------------
+# Service health checks (host-side TCP checks, no tools needed inside images)
+# -----------------------------------------------------------------------------
+
 # Each container and the port its app listens on inside the container.
 SERVICE_PORTS=(
     "postgres-db:5432"
@@ -76,42 +80,71 @@ check_all_services() {
     [ -z "$FAILED_SERVICES" ]
 }
 
+# -----------------------------------------------------------------------------
+# Postgres 18 layout migration
+# -----------------------------------------------------------------------------
+
+# Moves a legacy data/postgres/data folder up one level (decision #13).
+# All checks run first. If any check fails, nothing is stopped or moved, and the
+# function returns 1, so the calling script stops.
+# Returns 0 when there is nothing to do or the move succeeds.
 migrate_postgres() {
     local deploy_root="$1"
     local postgres_data_dir="$deploy_root/data/postgres"
+    local legacy_dir="$postgres_data_dir/data"
 
-    if sudo test -d "$postgres_data_dir/data"; then
-        # Ensure container is stopped before moving files
-        # Try both with and without explicit file path to be compatible with setup and update scripts
-        sudo docker compose \
-            --env-file "$deploy_root/versions.env" \
-            --env-file "$deploy_root/db/.env" \
-            -f "$deploy_root/db/docker-compose.yml" stop postgres 2>/dev/null || true
-
-        echo -e "${YELLOW}Converting legacy Postgres data structure to flat format...${NC}"
-
-        # Check current version if exists to warn about major upgrade
-        if sudo test -f "$postgres_data_dir/data/PG_VERSION"; then
-            local old_ver
-            old_ver=$(sudo cat "$postgres_data_dir/data/PG_VERSION")
-            if [ "$old_ver" != "18" ]; then
-                echo -e "${YELLOW}WARNING: Existing Postgres data version is $old_ver. Upgrading to 18 requires a dump/restore or pg_upgrade.${NC}"
-                echo -e "${YELLOW}This script will move your files to the new structure, but Postgres 18 may fail to start.${NC}"
-            fi
-        fi
-
-        # Move all files (including hidden ones) to the parent directory
-        if sudo bash -c "shopt -s dotglob; mv \"$postgres_data_dir/data\"/* \"$postgres_data_dir/\" 2>/dev/null"; then
-            sudo rm -rf "$postgres_data_dir/data"
-            sudo chown -R 70:70 "$postgres_data_dir"
-            echo -e "${GREEN}Postgres data structure conversion complete.${NC}"
-        else
-            # If mv failed, it might be because the directory was already empty or move failed.
-            if [ -n "$(sudo ls -A "$postgres_data_dir/data" 2>/dev/null)" ]; then
-                echo -e "${RED}Failed to move Postgres data files. Manual intervention may be required.${NC}"
-            else
-                sudo rm -rf "$postgres_data_dir/data"
-            fi
-        fi
+    # Nothing to convert: the legacy folder does not exist.
+    if ! sudo test -d "$legacy_dir"; then
+        return 0
     fi
+
+    # --- Checks. Nothing is changed until every check passes. ------------------
+
+    # Check 1: the legacy folder must be a real Postgres data directory.
+    if ! sudo test -f "$legacy_dir/PG_VERSION"; then
+        echo -e "${RED}Stopped: $legacy_dir has no PG_VERSION, so it is not a Postgres data folder.${NC}"
+        echo "Nothing was changed. Inspect it with: sudo ls -la $legacy_dir"
+        return 1
+    fi
+
+    # Check 2: the destination must not already hold database files.
+    # The legacy folder itself is the only entry allowed to be present.
+    local extra
+    extra=$(sudo ls -A "$postgres_data_dir" 2>/dev/null | grep -vx "data" || true)
+    if [ -n "$extra" ]; then
+        echo -e "${RED}Stopped: $postgres_data_dir already contains files besides the legacy folder:${NC}"
+        echo "$extra"
+        echo "Nothing was changed. Move or remove these files yourself, then run setup again."
+        return 1
+    fi
+
+    # --- Conversion. Checks passed. --------------------------------------------
+
+    echo -e "${YELLOW}Converting legacy Postgres data structure to flat format...${NC}"
+
+    local old_ver
+    old_ver=$(sudo cat "$legacy_dir/PG_VERSION")
+    if [ "$old_ver" != "18" ]; then
+        echo -e "${YELLOW}WARNING: Existing Postgres data version is $old_ver. Upgrading to 18 requires a dump/restore or pg_upgrade.${NC}"
+        echo -e "${YELLOW}This script will move your files, but Postgres 18 may fail to start.${NC}"
+    fi
+
+    # Stop Postgres before moving its files. Failure here is not fatal: the container may not exist yet.
+    sudo docker compose \
+        --env-file "$deploy_root/versions.env" \
+        --env-file "$deploy_root/db/.env" \
+        -f "$deploy_root/db/docker-compose.yml" stop postgres 2>/dev/null || true
+
+    # Move every file, including hidden ones, up one level.
+    if ! sudo bash -c "shopt -s dotglob; mv \"$legacy_dir\"/* \"$postgres_data_dir/\""; then
+        echo -e "${RED}Moving Postgres files failed. Some files may already have moved.${NC}"
+        echo -e "${RED}Manual intervention required. The legacy folder is at $legacy_dir.${NC}"
+        return 1
+    fi
+
+    sudo rm -rf "$legacy_dir"
+    # Postgres 18 Alpine image runs as uid 70 (verified with: docker run --entrypoint id postgres:18-alpine postgres).
+    sudo chown -R 70:70 "$postgres_data_dir"
+    echo -e "${GREEN}Postgres data structure conversion complete.${NC}"
+    return 0
 }

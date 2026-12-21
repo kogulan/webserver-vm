@@ -657,7 +657,13 @@ phase7_final_firewall_credentials() {
         done
     fi
 
-    (sudo crontab -l 2>/dev/null; echo "0 2 * * 0 $DEPLOY_ROOT/scripts/backup.sh >> $DEPLOY_ROOT/backups/backup.log 2>&1") | sudo crontab - || true
+    # Rebuild the crontab: drop any older copies of our entries, then add the current ones.
+    CRON_TMP=$(mktemp)
+    sudo crontab -l 2>/dev/null | grep -v "$DEPLOY_ROOT/scripts/" > "$CRON_TMP" || true
+    echo "0 2 * * 0 $DEPLOY_ROOT/scripts/backup.sh >> $DEPLOY_ROOT/backups/backup.log 2>&1" >> "$CRON_TMP"
+    echo "0 9 * * * $DEPLOY_ROOT/scripts/check_backup_age.sh >> $DEPLOY_ROOT/backups/backup_check.log 2>&1" >> "$CRON_TMP"
+    sudo crontab "$CRON_TMP" || echo -e "${YELLOW}Could not install cron jobs. Add them manually.${NC}"
+    rm -f "$CRON_TMP"
 
     echo -e "\n${GREEN}Setup Successful!${NC}"
     echo -e "${YELLOW}IMPORTANT: Save these credentials securely!${NC}"

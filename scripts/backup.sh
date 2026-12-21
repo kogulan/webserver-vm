@@ -121,6 +121,7 @@ main() {
     done
 
     write_status "success" "$summary"
+    date +%s > "$BACKUP_DIR/last_success_epoch"
     echo "Backup completed successfully at $(date)"
     send_telegram "✅ Backup OK on $HOST_LABEL at $(date '+%Y-%m-%d %H:%M'). $summary"
 }

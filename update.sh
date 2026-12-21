@@ -37,6 +37,7 @@ if [ ! -f "$UTILS" ]; then
     echo "Re-run setup.sh to restore the scripts, then try again." >&2
     exit 1
 fi
+# shellcheck disable=SC1090  # UTILS is a runtime path (checked for existence above)
 source "$UTILS"
 
 # -----------------------------------------------------------------------------

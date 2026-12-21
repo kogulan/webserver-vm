@@ -31,13 +31,14 @@ set_file_value() {
     sudo touch "$file"
     local tmp
     tmp=$(mktemp)
+    # shellcheck disable=SC2016  # awk program is single-quoted on purpose; it reads VAL from ENVIRON
     sudo cat "$file" | env VAL="$value" awk -v k="$key" '
         BEGIN { done = 0; v = ENVIRON["VAL"] }
         index($0, k "=") == 1 && !done { print k "=" v; done = 1; next }
         { print }
         END { if (!done) print k "=" v }
     ' > "$tmp"
-    sudo tee "$file" < "$tmp" > /dev/null
+    cat "$tmp" | sudo tee "$file" > /dev/null
     rm -f "$tmp"
 }
 
@@ -84,7 +85,7 @@ should_prompt() {
         return 0
     fi
     echo -e "${YELLOW}$var_name is currently set to: $current_value${NC}"
-    read -p "Do you want to change it? (y/n) [n]: " change_choice
+    read -r -p "Do you want to change it? (y/n) [n]: " change_choice
     if [[ "$change_choice" =~ ^[Yy]$ ]]; then
         return 0
     fi
@@ -98,7 +99,8 @@ prompt_env() {
 
     if should_prompt "$var_name"; then
         [ -n "$info_msg" ] && echo -e "$info_msg"
-        read -p "$prompt_msg" "$var_name"
+        read -r -p "$prompt_msg" input_value
+        printf -v "$var_name" '%s' "$input_value"
         upsert_env "$var_name" "${!var_name}" "$CONFIG_FILE"
     fi
 }
@@ -250,7 +252,14 @@ phase1_load_config() {
     # Phase 1: Load/Save Configuration
     # -----------------------------------------------------------------------------
     echo -e "${YELLOW}[Step 1] Loading user configuration...${NC}"
-    [ -f "$CONFIG_FILE" ] && set -a && source "$CONFIG_FILE" && set +a || sudo touch "$CONFIG_FILE"
+    if [ -f "$CONFIG_FILE" ]; then
+        set -a
+        # shellcheck disable=SC1090  # CONFIG_FILE is a runtime path
+        source "$CONFIG_FILE"
+        set +a
+    else
+        sudo touch "$CONFIG_FILE"
+    fi
 
     prompt_env MAIN_DOMAIN "Enter your main Domain or IP (e.g., yourdomain.com): "
     # Ensure MAIN_DOMAIN is clean even if loaded from file or prompted
@@ -266,7 +275,7 @@ phase1_load_config() {
 
     if should_prompt TIMEZONE; then
         while true; do
-            read -p "Enter System Timezone [Asia/Colombo]: " user_tz
+            read -r -p "Enter System Timezone [Asia/Colombo]: " user_tz
             TIMEZONE="${user_tz:-Asia/Colombo}"
             if validate_timezone "$TIMEZONE"; then
                 upsert_env TIMEZONE "$TIMEZONE" "$CONFIG_FILE"
@@ -571,7 +580,7 @@ phase6_start_services_db_init() {
 
     echo -e "Waiting for databases (up to 2 mins)..."
     DATABASES_READY=0
-    for i in {1..24}; do
+    for _ in {1..24}; do
         if discover_mariadb_root_auth && \
            sudo docker exec postgres-db pg_isready -U admin -q; then
             DATABASES_READY=1
@@ -656,7 +665,7 @@ phase7_final_firewall_credentials() {
     echo -e "You can retrieve them later by running: ${YELLOW}sudo $DEPLOY_ROOT/scripts/show_credentials.sh${NC}"
 
     echo -e "\nWould you like to run a smoke test to verify all services are reachable?"
-    read -p "Run smoke test? (y/n) [y]: " run_smoke
+    read -r -p "Run smoke test? (y/n) [y]: " run_smoke
     if [[ ! "$run_smoke" =~ ^[Nn]$ ]]; then
         sudo "$DEPLOY_ROOT/scripts/smoke_test.sh" "$MAIN_DOMAIN" "$PROTO" "$ACCESS_CHOICE"
     fi

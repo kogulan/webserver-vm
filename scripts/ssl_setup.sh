@@ -46,13 +46,13 @@ elif [ "$MODE" == "letsencrypt" ]; then
 
     # Certificate covers the main domain and the subdomains used in subdomain mode.
     # ftp. is not included: no service uses it, and a missing DNS record would fail the whole request.
-    DOMAINS="-d $DOMAIN"
+    DOMAIN_ARGS=(-d "$DOMAIN")
     if [ "$ACCESS_MODE" == "1" ]; then
-        DOMAINS="$DOMAINS -d db.$DOMAIN -d n8n.$DOMAIN -d ap.$DOMAIN -d huginn.$DOMAIN"
+        DOMAIN_ARGS+=(-d "db.$DOMAIN" -d "n8n.$DOMAIN" -d "ap.$DOMAIN" -d "huginn.$DOMAIN")
     fi
 
-    echo "Running Certbot for $DOMAINS..."
-    certbot certonly --standalone $DOMAINS --non-interactive --agree-tos -m "$EMAIL" --preferred-challenges http
+    echo "Running Certbot for ${DOMAIN_ARGS[*]}..."
+    certbot certonly --standalone "${DOMAIN_ARGS[@]}" --non-interactive --agree-tos -m "$EMAIL" --preferred-challenges http
 
     if [ -d "/etc/letsencrypt/live/$DOMAIN" ]; then
         cp "/etc/letsencrypt/live/$DOMAIN/privkey.pem" "$CERT_DIR/privkey.pem"

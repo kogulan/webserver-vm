@@ -113,7 +113,7 @@ main() {
     chmod 600 "$archive"
 
     echo "Cleaning up backups older than $RETENTION_DAYS days..."
-    find "$BACKUP_DIR" -type f -mtime +$RETENTION_DAYS -delete
+    find "$BACKUP_DIR" -type f -mtime +"$RETENTION_DAYS" -delete
 
     local summary="" item
     for item in "$BACKUP_DIR/postgres_full_$DATE.sql.gz" "$BACKUP_DIR/mariadb_full_$DATE.sql.gz" "$archive"; do

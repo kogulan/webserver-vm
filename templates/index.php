@@ -2,6 +2,10 @@
 header('Content-Type: text/html; charset=utf-8');
 
 function get_db_status($type, $host, $user, $pass, $db) {
+    // Never connect with a default password. If the value is missing, report it instead.
+    if ($pass === '' || $pass === false) {
+        return "⚠️ Not configured (password missing from environment)";
+    }
     try {
         if ($type === 'mariadb') {
             $conn = new mysqli($host, $user, $pass, $db);
@@ -28,15 +32,15 @@ $proto = isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on' ? 'https' : 'htt
 $access_choice = getenv('ACCESS_CHOICE') ?: '';
 
 
-// Database Credentials from Environment
+// Database Credentials from Environment (no default passwords)
 $mariadb_host = 'mariadb-db';
 $mariadb_user = 'web_app_user';
-$mariadb_pass = getenv('WEB_DB_PASS') ?: 'password';
+$mariadb_pass = getenv('WEB_DB_PASS') ?: '';
 $mariadb_db   = 'web_app_db';
 
 $postgres_host = 'postgres-db';
 $postgres_user = 'admin';
-$postgres_pass = getenv('POSTGRES_PASSWORD') ?: 'password';
+$postgres_pass = getenv('POSTGRES_PASSWORD') ?: '';
 $postgres_db   = 'postgres';
 
 $mariadb_status = get_db_status('mariadb', $mariadb_host, $mariadb_user, $mariadb_pass, $mariadb_db);

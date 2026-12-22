@@ -16,7 +16,7 @@ set -eEo pipefail
 
 DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/deploy}"
 BACKUP_DIR="$DEPLOY_ROOT/backups"
-NOTIFY_ENV="$DEPLOY_ROOT/scripts/notify.env"
+export NOTIFY_ENV="$DEPLOY_ROOT/scripts/notify.env"
 HOST_LABEL="$(hostname)"
 SKIP_BACKUP=0
 
@@ -43,32 +43,6 @@ source "$UTILS"
 # -----------------------------------------------------------------------------
 # Helpers
 # -----------------------------------------------------------------------------
-get_value() {
-    local key="$1" file="$2"
-    [ -f "$file" ] || return 0
-    grep "^${key}=" "$file" | head -n 1 | cut -d'=' -f2- | tr -d '\r' || true
-}
-
-send_telegram() {
-    local message="$1" token chat
-    token=$(get_value TELEGRAM_BOT_TOKEN "$NOTIFY_ENV")
-    chat=$(get_value TELEGRAM_CHAT_ID "$NOTIFY_ENV")
-    if [ -z "$token" ] || [ -z "$chat" ]; then
-        echo "Telegram not configured in $NOTIFY_ENV; skipping alert."
-        return 0
-    fi
-    # Settings go through stdin so the bot token does not appear in the process list.
-    if ! curl -fsS -m 15 -K - >/dev/null 2>&1 <<EOF
-url = "https://api.telegram.org/bot${token}/sendMessage"
-data-urlencode = "chat_id=${chat}"
-data-urlencode = "text=${message}"
-EOF
-    then
-        echo "Telegram alert could not be sent."
-    fi
-    return 0
-}
-
 fail() {
     local step="$1"
     echo -e "${RED}UPDATE FAILED: $step${NC}"

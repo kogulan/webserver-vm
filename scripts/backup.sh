@@ -4,21 +4,27 @@
 # Backup script
 #   - Dumps all PostgreSQL and MariaDB databases
 #   - Archives the data folder plus the secret config files (stored under secrets/)
-#   - Writes a status file on every run
+#   - Writes a status file on every run, and records the time of each success
 #   - Sends a Telegram message on success and on failure (if notify.env is set up)
 # =============================================================================
 
 set -eEo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/deploy}"
 BACKUP_DIR="${BACKUP_DIR:-$DEPLOY_ROOT/backups}"
 DATA_DIR="${DATA_DIR:-$DEPLOY_ROOT/data}"
-NOTIFY_ENV="${NOTIFY_ENV:-$DEPLOY_ROOT/scripts/notify.env}"
+export NOTIFY_ENV="${NOTIFY_ENV:-$DEPLOY_ROOT/scripts/notify.env}"
 STATUS_FILE="$BACKUP_DIR/last_backup_status"
 DATE=$(date +%Y-%m-%d_%H%M%S)
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
 HOST_LABEL="$(hostname)"
 STAGE=""
+
+# Shared helpers: get_value and send_telegram
+# shellcheck disable=SC1091  # path is computed at runtime
+source "$SCRIPT_DIR/utils.sh"
 
 # Secret files included in the files archive, stored under secrets/ with the same relative path.
 SECRET_FILES=(
@@ -30,38 +36,11 @@ SECRET_FILES=(
     "scripts/notify.env"
 )
 
-get_value() {
-    # Reads KEY=value from a file. Prints nothing if the file or key is missing.
-    local key="$1" file="$2"
-    [ -f "$file" ] || return 0
-    grep "^${key}=" "$file" | head -n 1 | cut -d'=' -f2- | tr -d '\r' || true
-}
-
 write_status() {
     local result="$1" detail="$2"
     mkdir -p "$BACKUP_DIR"
     printf 'result=%s\ntime=%s\ndetail=%s\n' "$result" "$(date '+%Y-%m-%d %H:%M:%S')" "$detail" > "$STATUS_FILE"
     chmod 600 "$STATUS_FILE"
-}
-
-send_telegram() {
-    local message="$1" token chat
-    token=$(get_value TELEGRAM_BOT_TOKEN "$NOTIFY_ENV")
-    chat=$(get_value TELEGRAM_CHAT_ID "$NOTIFY_ENV")
-    if [ -z "$token" ] || [ -z "$chat" ]; then
-        echo "Telegram not configured in $NOTIFY_ENV; skipping alert."
-        return 0
-    fi
-    # Settings are passed through stdin so the bot token does not appear in the process list.
-    if ! curl -fsS -m 15 -K - >/dev/null 2>&1 <<EOF
-url = "https://api.telegram.org/bot${token}/sendMessage"
-data-urlencode = "chat_id=${chat}"
-data-urlencode = "text=${message}"
-EOF
-    then
-        echo "Telegram alert could not be sent."
-    fi
-    return 0
 }
 
 fail() {

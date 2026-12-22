@@ -9,39 +9,19 @@
 #   Runs daily from cron (added by setup.sh). Prints OK and sends nothing when all is well.
 # =============================================================================
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/deploy}"
 BACKUP_DIR="${BACKUP_DIR:-$DEPLOY_ROOT/backups}"
-NOTIFY_ENV="${NOTIFY_ENV:-$DEPLOY_ROOT/scripts/notify.env}"
+export NOTIFY_ENV="${NOTIFY_ENV:-$DEPLOY_ROOT/scripts/notify.env}"
 MAX_AGE_DAYS="${MAX_AGE_DAYS:-8}"
 STATUS_FILE="$BACKUP_DIR/last_backup_status"
 LAST_OK_FILE="$BACKUP_DIR/last_success_epoch"
 HOST_LABEL="$(hostname)"
 
-get_value() {
-    local key="$1" file="$2"
-    [ -f "$file" ] || return 0
-    grep "^${key}=" "$file" | head -n 1 | cut -d'=' -f2- | tr -d '\r' || true
-}
-
-send_telegram() {
-    local message="$1" token chat
-    token=$(get_value TELEGRAM_BOT_TOKEN "$NOTIFY_ENV")
-    chat=$(get_value TELEGRAM_CHAT_ID "$NOTIFY_ENV")
-    if [ -z "$token" ] || [ -z "$chat" ]; then
-        echo "Telegram not configured in $NOTIFY_ENV; skipping alert."
-        return 0
-    fi
-    # Settings go through stdin so the bot token does not appear in the process list.
-    if ! curl -fsS -m 15 -K - >/dev/null 2>&1 <<EOF
-url = "https://api.telegram.org/bot${token}/sendMessage"
-data-urlencode = "chat_id=${chat}"
-data-urlencode = "text=${message}"
-EOF
-    then
-        echo "Telegram alert could not be sent."
-    fi
-    return 0
-}
+# Shared helpers: get_value and send_telegram
+# shellcheck disable=SC1091  # path is computed at runtime
+source "$SCRIPT_DIR/utils.sh"
 
 main() {
     local now problem="" last_result detail last_ok age_days=""

@@ -18,6 +18,39 @@ sanitize_domain() {
 }
 
 # -----------------------------------------------------------------------------
+# Config file and Telegram helpers (single copy, used by backup, update, and checks)
+# -----------------------------------------------------------------------------
+
+get_value() {
+    # get_value KEY FILE: prints the value of KEY=value in FILE. Prints nothing if missing.
+    local key="$1" file="$2"
+    [ -f "$file" ] || return 0
+    grep "^${key}=" "$file" | head -n 1 | cut -d'=' -f2- | tr -d '\r' || true
+}
+
+send_telegram() {
+    # send_telegram MESSAGE
+    # Uses TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID from $NOTIFY_ENV. Skips quietly if not set.
+    # The token is passed through stdin so it does not appear in the process list.
+    local message="$1" token chat
+    token=$(get_value TELEGRAM_BOT_TOKEN "${NOTIFY_ENV:-/opt/deploy/scripts/notify.env}")
+    chat=$(get_value TELEGRAM_CHAT_ID "${NOTIFY_ENV:-/opt/deploy/scripts/notify.env}")
+    if [ -z "$token" ] || [ -z "$chat" ]; then
+        echo "Telegram not configured in ${NOTIFY_ENV:-notify.env}; skipping alert."
+        return 0
+    fi
+    if ! curl -fsS -m 15 -K - >/dev/null 2>&1 <<EOF
+url = "https://api.telegram.org/bot${token}/sendMessage"
+data-urlencode = "chat_id=${chat}"
+data-urlencode = "text=${message}"
+EOF
+    then
+        echo "Telegram alert could not be sent."
+    fi
+    return 0
+}
+
+# -----------------------------------------------------------------------------
 # Service health checks (host-side TCP checks, no tools needed inside images)
 # -----------------------------------------------------------------------------
 

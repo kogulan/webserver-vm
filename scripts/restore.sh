@@ -4,24 +4,26 @@
 # Restore helper. Two stages, in this order, on a rebuilt server:
 #
 #   1. BEFORE setup.sh:
-#        sudo ./restore.sh files /path/to/files_YYYY-MM-DD_HHMMSS.tar.gz
+#        sudo bash restore.sh files /path/to/files_YYYY-MM-DD_HHMMSS.tar.gz
 #      Copies website/app data back into /opt/deploy/data and restores the secret
 #      config files (.env, sftp.json, notify.env) so setup.sh reuses the old passwords.
 #
 #   2. AFTER setup.sh has started the containers:
-#        sudo ./restore.sh databases /path/to/postgres_full_*.sql.gz /path/to/mariadb_full_*.sql.gz
-#      Loads the database dumps. This REPLACES the current databases.
+#        sudo bash restore.sh databases /path/to/postgres_full_*.sql.gz /path/to/mariadb_full_*.sql.gz
+#      Stops the app containers, drops their databases, loads the dumps, then starts the apps.
+#      This REPLACES the current database contents.
 # =============================================================================
 
 set -euo pipefail
 
 DEPLOY_ROOT="${DEPLOY_ROOT:-/opt/deploy}"
 STAGE=""
+APP_CONTAINERS=(n8n-automation activepieces-automation huginn-automation php-webserver)
 
 usage() {
     echo "Usage:"
-    echo "  sudo $0 files <files_archive.tar.gz>                       (run before setup.sh)"
-    echo "  sudo $0 databases <postgres_dump.sql.gz> <mariadb_dump.sql.gz>   (run after setup.sh)"
+    echo "  sudo bash $0 files <files_archive.tar.gz>                          (run before setup.sh)"
+    echo "  sudo bash $0 databases <postgres_dump.sql.gz> <mariadb_dump.sql.gz> (run after setup.sh)"
     exit 1
 }
 
@@ -44,6 +46,11 @@ restore_files() {
     trap 'rm -rf "$STAGE"' EXIT
     tar -xzf "$archive" -C "$STAGE"
 
+    if [ ! -d "$STAGE/secrets" ]; then
+        echo "This archive has no secrets/ folder. It was made before secrets were added to backups."
+        echo "Secret files were NOT restored. Copy them by hand before running setup.sh."
+    fi
+
     # Website and app data: everything except the secrets/ folder.
     mkdir -p "$DEPLOY_ROOT/data"
     find "$STAGE" -mindepth 1 -maxdepth 1 ! -name secrets -exec cp -a {} "$DEPLOY_ROOT/data/" \;
@@ -60,7 +67,7 @@ restore_files() {
     fi
 
     echo ""
-    echo "Files restored. Next: run sudo bash setup.sh, then restore the databases."
+    echo "Files restored. Next: run setup.sh, then restore the databases."
 }
 
 restore_databases() {
@@ -68,7 +75,23 @@ restore_databases() {
     [ -f "$pg_dump" ] || { echo "PostgreSQL dump not found: $pg_dump"; exit 1; }
     [ -f "$maria_dump" ] || { echo "MariaDB dump not found: $maria_dump"; exit 1; }
 
-    confirm "This REPLACES the current PostgreSQL and MariaDB data with the dumps."
+    confirm "This REPLACES the current PostgreSQL and MariaDB data with the dumps. The app containers are stopped during the restore."
+
+    echo "Stopping app containers..."
+    local c
+    for c in "${APP_CONTAINERS[@]}"; do
+        docker stop "$c" > /dev/null 2>&1 || true
+    done
+
+    echo "Dropping the application databases so the dump loads into empty ones..."
+    docker exec -i postgres-db sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; psql -v ON_ERROR_STOP=1 -U admin -d postgres' <<'SQL'
+DROP DATABASE IF EXISTS n8n;
+DROP DATABASE IF EXISTS activepieces;
+DROP DATABASE IF EXISTS huginn;
+SQL
+    docker exec -i mariadb-db sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb -u root' <<'SQL'
+DROP DATABASE IF EXISTS web_app_db;
+SQL
 
     echo "Restoring PostgreSQL..."
     gunzip -c "$pg_dump" | docker exec -i postgres-db sh -c 'export PGPASSWORD="$POSTGRES_PASSWORD"; psql -U admin -d postgres'
@@ -76,9 +99,14 @@ restore_databases() {
     echo "Restoring MariaDB..."
     gunzip -c "$maria_dump" | docker exec -i mariadb-db sh -c 'export MYSQL_PWD="$MARIADB_ROOT_PASSWORD"; mariadb -u root'
 
+    echo "Starting app containers..."
+    for c in "${APP_CONTAINERS[@]}"; do
+        docker start "$c" > /dev/null 2>&1 || echo "Could not start $c. Check: sudo docker logs $c"
+    done
+
     echo ""
-    echo "Databases restored. Restart the app stacks so they reconnect:"
-    echo "  cd $DEPLOY_ROOT/automation && sudo docker compose --env-file $DEPLOY_ROOT/versions.env --env-file .env restart"
+    echo "Databases restored. Check that every service answers, e.g. with the smoke test:"
+    echo "  sudo $DEPLOY_ROOT/scripts/smoke_test.sh <your-domain> https 2"
 }
 
 main() {
